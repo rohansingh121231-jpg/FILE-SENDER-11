@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+ <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -353,11 +353,11 @@
                     // --- FIX: Connection Reliability ---
                     // Hum PeerJS ko hamesha 'relay' mode istemaal karne ke liye force kar rahe hain.
                     // Isse connection reliably banega, bhale hi device same Wi-Fi par ho ya alag network par.
-                    peer = new Peer(undefined, {
-                        config: {
-                            iceTransportPolicy: 'relay'
-                        }
-                    });
+                    // --- UPDATE: ---
+                    // 'relay' policy ko hata diya gaya hai. Ab hum browser ko
+                    // default (smart) tareeka istemaal karne de rahe hain.
+                    // Yeh aapke puraane code ki tarah reliable hona chahiye.
+                    peer = new Peer();
                     
                 } catch (e) {
                     console.error('Failed to initialize PeerJS:', e);
@@ -376,10 +376,12 @@
                         
                         // --- FIX: Naya Client Failure Handler ---
                         let connectionFailed = false;
+                        let connectionTimer = null; // Naya timer
+                        
                         const handleClientFailure = (message) => {
-                            // Yeh function sirf ek baar chalna chahiye
                             if (connectionFailed) return;
                             connectionFailed = true;
+                            if (connectionTimer) clearTimeout(connectionTimer);
                             
                             console.error(message);
                             statusEl.textContent = 'Connection failed. Refreshing...';
@@ -391,25 +393,22 @@
                         // --- End Failure Handler ---
 
                         try {
-                            const connectionTimeout = setTimeout(() => {
+                            // 10 second ka connection timeout
+                            connectionTimer = setTimeout(() => {
                                 handleClientFailure('Connection attempt timed out.');
-                            }, 10000); // 10 second timeout
+                            }, 10000); 
 
                             const conn = peer.connect(targetId, { reliable: true });
 
                             conn.on('open', () => {
-                                clearTimeout(connectionTimeout); // Timeout clear karo agar connection ban gaya
-                                // Ab 'connectionFailed' ko check karo, ho sakta hai 'open' aur 'error' dono fire ho
-                                if (!connectionFailed) {
+                                clearTimeout(connectionTimer); // Timeout clear karo
+                                if (!connectionFailed) { // Agar pehle hi fail nahi hua hai
                                     setupConnection(conn);
                                 }
                             });
 
                             conn.on('error', (err) => {
-                                clearTimeout(connectionTimeout); // Timeout clear karo
-                                if (!currentConnection) { // Sirf tabhi handle karo jab 'open' nahi hua hai
-                                    handleClientFailure(`Initial connection failed: ${err.message}`);
-                                }
+                                handleClientFailure(`Initial connection failed: ${err.message}`);
                             });
 
                         } catch (e) {
@@ -590,8 +589,16 @@
                     lastHeartbeatTimer = null;
                 }
                 
-                // Agar connection pehle hi band ho chuka hai (ya bana hi nahi), to kuch mat karo
+                // Agar pehle se hi disconnected hai to kuch mat karo
                 if (!currentConnection) {
+                    // *** FIX: Agar client connect hi nahi ho paaya ***
+                    if (!isHost) { // Agar main Client tha aur fail ho gaya
+                         statusEl.textContent = 'Device disconnected. Refreshing...';
+                         setTimeout(() => {
+                            window.location.hash = ''; // URL se #id hatao
+                            window.location.reload(); 
+                         }, 1500);
+                    }
                     return; 
                 }
                 
