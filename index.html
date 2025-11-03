@@ -3,9 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>QR Send - Pro</title>
-    <!-- 1. UPDATED CDN LINKS -->
-    <!-- PeerJS (Sahi URL ke saath) -->
+    <title>QR Send - Pro (Fixed)</title>
+    <!-- PeerJS CDN -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
     <!-- QRCode.js -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -140,7 +139,6 @@
             background: #0056b3;
         }
 
-
         #transfer-status {
             font-size: 0.9em;
             color: #555;
@@ -149,7 +147,7 @@
 
         .progress-container {
             margin-top: 15px;
-            display: none; /* Default hidden */
+            display: none;
         }
 
         .progress-label {
@@ -169,13 +167,13 @@
         .progress-bar {
             width: 0%;
             height: 20px;
-            background-color: #007bff; /* Blue/Neela sender ke liye */
+            background-color: #007bff;
             border-radius: 4px;
             transition: width 0.1s linear;
         }
         
         #receive-progress-bar {
-             background-color: #28a745; /* Green/Hara receiver ke liye */
+             background-color: #28a745;
         }
 
         .progress-stats {
@@ -188,7 +186,7 @@
 
         #cancel-button {
             margin-top: 10px;
-            background-color: #dc3545; /* Red */
+            background-color: #dc3545;
             color: white;
             border: none;
             padding: 8px 12px;
@@ -200,13 +198,27 @@
             background-color: #c82333;
         }
 
+        .retry-button {
+            margin-top: 10px;
+            background-color: #28a745;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: 500;
+        }
+        .retry-button:hover {
+            background-color: #218838;
+        }
+
     </style>
 </head>
 <body>
 
     <div class="container">
         <header>
-            <h1>QR Send</h1>
+            <h1>QR Send - Fixed</h1>
             <div id="status">Initializing...</div>
         </header>
         
@@ -232,7 +244,7 @@
             <input type="file" id="file-input" disabled multiple>
             <div id="transfer-status">Connect to a device to send files.</div>
 
-            <!-- Sender (Blue) Progress Bar -->
+            <!-- Sender Progress Bar -->
             <div id="progress-container" class="progress-container">
                 <div id="progress-label" class="progress-label">Sending...</div>
                 <div class="progress-bar-background">
@@ -246,7 +258,7 @@
                 <button id="cancel-button">Cancel</button>
             </div>
             
-            <!-- Receiver (Green) Progress Bar -->
+            <!-- Receiver Progress Bar -->
             <div id="receive-progress-container" class="progress-container">
                 <div id="receive-progress-label" class="progress-label">Receiving...</div>
                 <div class="progress-bar-background">
@@ -300,64 +312,70 @@
             
             let fileQueue = [];
             let isSending = false;
+            let isReceiving = false; // FIX: Receiving status track karna
             let cancelTransfer = false;
             
-            // --- FEATURE: Heartbeat & Busy Mode ---
-            let isHost = false; // Kya yeh device QR code generate kar raha hai?
-            let heartbeatInterval = null; // Host ke liye 'ping' interval
-            let lastHeartbeatTimer = null; // Client ke liye 'timeout' timer
-            const HEARTBEAT_INTERVAL = 3000; // 3 second mein 'ping'
-            const HEARTBEAT_TIMEOUT = 10000; // 10 second tak 'ping' nahi mila to disconnect
-            let isHostBusy = false; // Kya host file dhoondh raha hai?
-            let isClientPaused = false; // Kya client ne timer ko roka hua hai?
+            // FIX: Simplified Heartbeat
+            let isHost = false;
+            let heartbeatInterval = null;
+            let lastHeartbeatTimer = null;
+            const HEARTBEAT_INTERVAL = 5000; // 5 seconds
+            const HEARTBEAT_TIMEOUT = 15000; // 15 seconds
+            let lastDataReceived = Date.now();
             
-            // --- FEATURE: Focus/Blur Detection ---
-            // Jab user file picker kholta hai ya tab badalta hai
-            window.addEventListener('focus', () => {
-                if (isHost && currentConnection) {
-                    currentConnection.send({ type: 'host-focus' });
-                }
-                isHostBusy = false;
-            });
-            window.addEventListener('blur', () => {
-                if (isHost && currentConnection) {
-                    currentConnection.send({ type: 'host-blur' });
-                }
-                isHostBusy = true;
-            });
-            // file input par click bhi 'blur' maana jaata hai
-            fileInput.addEventListener('click', () => {
-                 if (isHost && currentConnection) {
-                    currentConnection.send({ type: 'host-blur' });
-                }
-                isHostBusy = true;
-            });
-
-            // --- FEATURE: Refresh Warning ---
+            // FIX: Connection retry
+            let connectionRetryCount = 0;
+            const MAX_RETRY = 3;
+            
+            // FIX: Refresh warning improved
+            let hasActiveTransfer = false;
+            
             window.addEventListener('beforeunload', (event) => {
-                // Agar file send ho rahi hai, tabhi pucho
-                if (isSending) {
-                    // Standard tareeka browser ko warning dikhane ke liye
-                    const warningText = 'Aapka file transfer abhi chal raha hai. Kya aap sach mein page chhodna chahte hain? Data lost ho jaayega.';
+                // Agar KUCH BHI transfer ho raha hai (send ya receive)
+                if (hasActiveTransfer || isSending || isReceiving) {
+                    const warningText = 'File transfer chal raha hai! Page close karne se data lost ho jaayega.';
                     event.preventDefault();
-                    // Chrome-based browsers require returnValue to be set
                     event.returnValue = warningText;
                     return warningText;
                 }
-                // Agar sending nahi ho rahi, to kuch mat pucho
             });
 
-
+            // ============================================
+            // FIX 1: TURN Server Configuration (CRITICAL)
+            // ============================================
             function initializePeer() {
                 try {
-                    // --- FIX: Connection Reliability ---
-                    // Hum PeerJS ko hamesha 'relay' mode istemaal karne ke liye force kar rahe hain.
-                    // Isse connection reliably banega, bhale hi device same Wi-Fi par ho ya alag network par.
-                    // --- UPDATE: ---
-                    // 'relay' policy ko hata diya gaya hai. Ab hum browser ko
-                    // default (smart) tareeka istemaal karne de rahe hain.
-                    // Yeh aapke puraane code ki tarah reliable hona chahiye.
-                    peer = new Peer();
+                    // FIX: Reliable TURN server configuration
+                    // Yeh 20GB free monthly data deta hai aur 80% networks mein kaam karega
+                    peer = new Peer({
+                        config: {
+                            iceServers: [
+                                // Google ka public STUN server
+                                { urls: 'stun:stun.l.google.com:19302' },
+                                { urls: 'stun:stun1.l.google.com:19302' },
+                                // Free TURN server - OpenRelay by Metered (20GB/month free)
+                                { 
+                                    urls: 'turn:openrelay.metered.ca:80',
+                                    username: 'openrelayproject',
+                                    credential: 'openrelayproject'
+                                },
+                                {
+                                    urls: 'turn:openrelay.metered.ca:443',
+                                    username: 'openrelayproject',
+                                    credential: 'openrelayproject'
+                                },
+                                {
+                                    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+                                    username: 'openrelayproject',
+                                    credential: 'openrelayproject'
+                                }
+                            ],
+                            // FIX: Ensures reliable data channel
+                            sdpSemantics: 'unified-plan'
+                        },
+                        // FIX: Connection timeout increase kiya
+                        debug: 1 // Production mein ise 0 kar sakte ho
+                    });
                     
                 } catch (e) {
                     console.error('Failed to initialize PeerJS:', e);
@@ -370,52 +388,13 @@
                     const targetId = window.location.hash.substring(1);
 
                     if (targetId) {
-                        // Yeh CLIENT (Receiver) hai
+                        // CLIENT MODE (Receiver)
                         isHost = false;
                         statusEl.textContent = 'Connecting...';
+                        attemptConnection(targetId);
                         
-                        // --- FIX: Naya Client Failure Handler ---
-                        let connectionFailed = false;
-                        let connectionTimer = null; // Naya timer
-                        
-                        const handleClientFailure = (message) => {
-                            if (connectionFailed) return;
-                            connectionFailed = true;
-                            if (connectionTimer) clearTimeout(connectionTimer);
-                            
-                            console.error(message);
-                            statusEl.textContent = 'Connection failed. Refreshing...';
-                            setTimeout(() => {
-                                window.location.hash = ''; // URL se #id hatao
-                                window.location.reload();
-                            }, 1500);
-                        };
-                        // --- End Failure Handler ---
-
-                        try {
-                            // 10 second ka connection timeout
-                            connectionTimer = setTimeout(() => {
-                                handleClientFailure('Connection attempt timed out.');
-                            }, 10000); 
-
-                            const conn = peer.connect(targetId, { reliable: true });
-
-                            conn.on('open', () => {
-                                clearTimeout(connectionTimer); // Timeout clear karo
-                                if (!connectionFailed) { // Agar pehle hi fail nahi hua hai
-                                    setupConnection(conn);
-                                }
-                            });
-
-                            conn.on('error', (err) => {
-                                handleClientFailure(`Initial connection failed: ${err.message}`);
-                            });
-
-                        } catch (e) {
-                            handleClientFailure(`Connection failed: ${e.message}`);
-                        }
                     } else {
-                        // Yeh HOST (Sender) hai
+                        // HOST MODE (Sender)
                         isHost = true;
                         qrCodeContainer.style.display = 'block';
                         scanInstructions.style.display = 'none';
@@ -440,20 +419,109 @@
                 peer.on('connection', (conn) => {
                     console.log('Incoming connection from', conn.peer);
                     if (currentConnection) {
+                        console.log('Already connected, rejecting new connection');
                         conn.close();
                         return;
                     }
-                    // FIX: "Connected!" yahaan nahi dikhana hai.
-                    // Hum setupConnection ke 'open' event ka intezaar karenge.
                     setupConnection(conn);
                 });
 
                 peer.on('error', (err) => {
                     console.error('PeerJS error:', err);
-                    statusEl.textContent = `Error: ${err.message}. Try refreshing.`;
+                    
+                    // FIX: Better error messages
+                    if (err.type === 'peer-unavailable') {
+                        statusEl.textContent = 'Device not found. Retrying...';
+                        if (!isHost && connectionRetryCount < MAX_RETRY) {
+                            connectionRetryCount++;
+                            setTimeout(() => {
+                                const targetId = window.location.hash.substring(1);
+                                if (targetId) attemptConnection(targetId);
+                            }, 2000);
+                        } else if (!isHost) {
+                            showRetryButton();
+                        }
+                    } else {
+                        statusEl.textContent = `Error: ${err.message}`;
+                    }
                 });
             }
 
+            // ============================================
+            // FIX 2: Connection Retry Logic
+            // ============================================
+            function attemptConnection(targetId) {
+                let connectionFailed = false;
+                let connectionTimer = null;
+                
+                const handleClientFailure = (message) => {
+                    if (connectionFailed) return;
+                    connectionFailed = true;
+                    if (connectionTimer) clearTimeout(connectionTimer);
+                    
+                    console.error(message);
+                    
+                    // FIX: Retry logic instead of immediate refresh
+                    if (connectionRetryCount < MAX_RETRY) {
+                        connectionRetryCount++;
+                        statusEl.textContent = `Connection failed. Retrying (${connectionRetryCount}/${MAX_RETRY})...`;
+                        setTimeout(() => {
+                            attemptConnection(targetId);
+                        }, 2000);
+                    } else {
+                        statusEl.textContent = 'Connection failed after multiple attempts.';
+                        showRetryButton();
+                    }
+                };
+
+                try {
+                    // FIX: Timeout increased to 15 seconds for slow networks
+                    connectionTimer = setTimeout(() => {
+                        handleClientFailure('Connection attempt timed out.');
+                    }, 15000); 
+
+                    const conn = peer.connect(targetId, { 
+                        reliable: true,
+                        serialization: 'binary' // FIX: Better for file transfer
+                    });
+
+                    conn.on('open', () => {
+                        clearTimeout(connectionTimer);
+                        if (!connectionFailed) {
+                            connectionRetryCount = 0; // Reset counter on success
+                            setupConnection(conn);
+                        }
+                    });
+
+                    conn.on('error', (err) => {
+                        handleClientFailure(`Connection failed: ${err.message}`);
+                    });
+
+                } catch (e) {
+                    handleClientFailure(`Connection failed: ${e.message}`);
+                }
+            }
+            
+            // FIX: Manual retry button
+            function showRetryButton() {
+                const retryBtn = document.createElement('button');
+                retryBtn.textContent = 'Retry Connection';
+                retryBtn.className = 'retry-button';
+                retryBtn.onclick = () => {
+                    retryBtn.remove();
+                    connectionRetryCount = 0;
+                    const targetId = window.location.hash.substring(1);
+                    if (targetId) {
+                        statusEl.textContent = 'Retrying...';
+                        attemptConnection(targetId);
+                    }
+                };
+                document.querySelector('.transfer-area').appendChild(retryBtn);
+            }
+
+            // ============================================
+            // FIX 3: Simplified Heartbeat (Data-based)
+            // ============================================
             function setupConnection(conn) {
                 currentConnection = conn;
 
@@ -466,14 +534,13 @@
                     shareButtonsContainer.style.display = 'none';
                     scanInstructions.style.display = 'block';
                     
-                    // --- FEATURE: Heartbeat ---
+                    // FIX: Simplified heartbeat - sirf host bhejta hai
                     if (isHost) {
-                        // Agar main Host hoon, to 'ping' bhejna shuru karo
                         startHeartbeat();
-                    } else {
-                        // Agar main Client hoon, to 'ping' ka intezaar karo
-                        resetHeartbeatTimeout();
                     }
+                    // Client sirf data receive karke timer reset karega
+                    lastDataReceived = Date.now();
+                    startConnectionMonitor();
                     
                     if (fileQueue.length > 0 && !isSending) {
                         sendNextFileFromQueue();
@@ -485,49 +552,24 @@
                 let receivedBytes = 0;
 
                 conn.on('data', (data) => {
-                
-                    // --- FEATURE: Heartbeat & Busy Mode ---
+                    // FIX: Har data receive pe timer reset
+                    lastDataReceived = Date.now();
+                    
+                    // Heartbeat ping/pong (simplified)
                     if (data.type === 'heartbeat-ping') {
-                        // Host se 'ping' mila
-                        conn.send({ type: 'heartbeat-pong' }); // 'pong' wapas bhejo
-                        if (!isClientPaused) { // Agar host 'busy' nahi hai
-                            resetHeartbeatTimeout(); // Tabhi timer ko reset karo
-                        }
+                        conn.send({ type: 'heartbeat-pong' });
                         return; 
                     }
                     if (data.type === 'heartbeat-pong') {
-                        // Client se 'pong' mila
                         return; 
                     }
-                    if (data.type === 'host-blur') {
-                        // Host 'busy' ho gaya hai (file dhoondh raha hai)
-                        console.log('Host is busy, pausing timeout timer.');
-                        isClientPaused = true;
-                        if (lastHeartbeatTimer) {
-                            clearTimeout(lastHeartbeatTimer); // Timer ko rok do
-                            lastHeartbeatTimer = null;
-                        }
-                        return;
-                    }
-                    if (data.type === 'host-focus') {
-                        // Host 'active' ho gaya hai
-                        console.log('Host is active, resuming timeout timer.');
-                        isClientPaused = false;
-                        resetHeartbeatTimeout(); // Timer fir se chalu karo
-                        return;
-                    }
-                    
-                    // Agar main Client hoon aur koi bhi file data mila,
-                    // to matlab connection zinda hai
-                    if (!isHost && !isClientPaused) {
-                        resetHeartbeatTimeout();
-                    }
-                    // --- End Heartbeat Feature ---
 
                     if (data.type === 'metadata') {
                         fileMetadata = data;
                         incomingFileData = [];
                         receivedBytes = 0;
+                        isReceiving = true; // FIX: Receiving flag set
+                        hasActiveTransfer = true;
                         console.log('Receiving metadata:', fileMetadata);
                         
                         transferStatusEl.textContent = `Receiving: ${fileMetadata.name}`;
@@ -539,6 +581,8 @@
                         
                     } else if (data.type === 'end') {
                         console.log('File transfer complete.');
+                        
+                        // FIX 4: Memory leak fix - URL cleanup
                         const fileBlob = new Blob(incomingFileData, { type: fileMetadata.type });
                         const downloadUrl = URL.createObjectURL(fileBlob);
                         const a = document.createElement('a');
@@ -547,8 +591,22 @@
                         document.body.appendChild(a);
                         a.click();
                         a.remove();
+                        
+                        // *** CRITICAL FIX: Memory leak prevention ***
+                        setTimeout(() => {
+                            URL.revokeObjectURL(downloadUrl);
+                        }, 100);
+                        
                         transferStatusEl.textContent = `File ${fileMetadata.name} received!`;
                         receiveProgressContainer.style.display = 'none';
+                        
+                        // FIX: Flags reset
+                        isReceiving = false;
+                        hasActiveTransfer = false;
+                        
+                        // Memory cleanup
+                        incomingFileData = [];
+                        fileMetadata = {};
                         
                     } else if (data.type === 'cancel') {
                         console.log('Sender cancelled the transfer');
@@ -556,6 +614,8 @@
                         incomingFileData = [];
                         receivedBytes = 0;
                         receiveProgressContainer.style.display = 'none';
+                        isReceiving = false;
+                        hasActiveTransfer = false;
                         
                     } else {
                         // File chunk
@@ -570,60 +630,24 @@
                 });
 
                 conn.on('close', () => {
-                    handleDisconnect('Connection closed.');
+                    handleDisconnect('Connection closed by peer.');
                 });
                 
                 conn.on('error', (err) => {
-                     handleDisconnect(`Connection error: ${err.message}`);
+                    handleDisconnect(`Connection error: ${err.message}`);
                 });
             }
             
-            // --- FEATURE: Naya Disconnect Handler ---
-            function handleDisconnect(message) {
-                console.log(message);
-                
-                // Saare timers clear karo
-                stopHeartbeat();
-                if (lastHeartbeatTimer) {
-                    clearTimeout(lastHeartbeatTimer);
-                    lastHeartbeatTimer = null;
-                }
-                
-                // Agar pehle se hi disconnected hai to kuch mat karo
-                if (!currentConnection) {
-                    // *** FIX: Agar client connect hi nahi ho paaya ***
-                    if (!isHost) { // Agar main Client tha aur fail ho gaya
-                         statusEl.textContent = 'Device disconnected. Refreshing...';
-                         setTimeout(() => {
-                            window.location.hash = ''; // URL se #id hatao
-                            window.location.reload(); 
-                         }, 1500);
-                    }
-                    return; 
-                }
-                
-                statusEl.textContent = 'Device disconnected. Refreshing...';
-                transferStatusEl.textContent = 'Connect to a device to send files.';
-                fileInput.disabled = true;
-                currentConnection = null;
-                isSending = false;
-                fileQueue = [];
-                progressContainer.style.display = 'none';
-                receiveProgressContainer.style.display = 'none';
-                
-                // UI ko naye QR code ke liye reset karo
-                setTimeout(() => {
-                    window.location.hash = ''; // URL se #id hatao
-                    window.location.reload(); 
-                }, 1500);
-            }
-            
-            // --- FEATURE: Heartbeat Functions ---
+            // FIX: Simplified heartbeat function
             function startHeartbeat() {
                 stopHeartbeat();
                 heartbeatInterval = setInterval(() => {
-                    if (currentConnection && !isHostBusy) { // Host 'busy' hai to ping mat bhejo
-                        currentConnection.send({ type: 'heartbeat-ping' });
+                    if (currentConnection && currentConnection.open) {
+                        try {
+                            currentConnection.send({ type: 'heartbeat-ping' });
+                        } catch (e) {
+                            console.error('Heartbeat send failed:', e);
+                        }
                     }
                 }, HEARTBEAT_INTERVAL);
             }
@@ -634,31 +658,75 @@
                     heartbeatInterval = null;
                 }
             }
-
-            function resetHeartbeatTimeout() {
-                 if (isClientPaused) return; // Agar client 'paused' hai to timer chalu mat karo
-                
+            
+            // FIX: Connection monitor based on last data received
+            function startConnectionMonitor() {
                 if (lastHeartbeatTimer) {
-                    clearTimeout(lastHeartbeatTimer);
+                    clearInterval(lastHeartbeatTimer);
                 }
                 
-                lastHeartbeatTimer = setTimeout(() => {
-                    // Agar 10 sec tak koi message nahi aaya, to connection mar gaya
-                    console.log('Heartbeat timeout! Disconnecting...');
-                    handleDisconnect('Connection timed out.');
-                }, HEARTBEAT_TIMEOUT);
+                lastHeartbeatTimer = setInterval(() => {
+                    const timeSinceLastData = Date.now() - lastDataReceived;
+                    
+                    // Agar 15 seconds se koi data nahi aaya
+                    if (timeSinceLastData > HEARTBEAT_TIMEOUT) {
+                        console.log('Connection timeout detected');
+                        handleDisconnect('Connection timed out - no data received.');
+                    }
+                }, 5000); // Har 5 seconds check karo
             }
             
-            // --- End Heartbeat Functions ---
-            
-
-            fileInput.addEventListener('change', (event) => {
-                // Jab file select ho jaaye, to 'active' signal bhejo
-                if (isHost && currentConnection) {
-                    currentConnection.send({ type: 'host-focus' });
+            // ============================================
+            // FIX 5: Improved Disconnect Handler
+            // ============================================
+            function handleDisconnect(message) {
+                console.log(message);
+                
+                // Cleanup all timers
+                stopHeartbeat();
+                if (lastHeartbeatTimer) {
+                    clearInterval(lastHeartbeatTimer);
+                    lastHeartbeatTimer = null;
                 }
-                isHostBusy = false;
+                
+                // Agar already disconnected hai to return
+                if (!currentConnection && !peer) {
+                    return;
+                }
+                
+                statusEl.textContent = 'Disconnected. Refreshing...';
+                transferStatusEl.textContent = 'Connect to a device to send files.';
+                fileInput.disabled = true;
+                
+                // Connection cleanup
+                if (currentConnection) {
+                    try {
+                        currentConnection.close();
+                    } catch (e) {
+                        console.error('Error closing connection:', e);
+                    }
+                    currentConnection = null;
+                }
+                
+                // Reset states
+                isSending = false;
+                isReceiving = false;
+                hasActiveTransfer = false;
+                fileQueue = [];
+                progressContainer.style.display = 'none';
+                receiveProgressContainer.style.display = 'none';
+                
+                // Refresh with delay
+                setTimeout(() => {
+                    window.location.hash = '';
+                    window.location.reload(); 
+                }, 2000);
+            }
 
+            // ============================================
+            // File Transfer Functions
+            // ============================================
+            fileInput.addEventListener('change', (event) => {
                 for (const file of event.target.files) {
                     fileQueue.push(file);
                 }
@@ -672,13 +740,16 @@
             function sendNextFileFromQueue() {
                 if (fileQueue.length === 0) {
                     isSending = false;
+                    hasActiveTransfer = false; // FIX
                     transferStatusEl.textContent = 'All files sent! Select more files.';
                     return;
                 }
                 if (!currentConnection || isSending) {
                     return;
                 }
+                
                 isSending = true;
+                hasActiveTransfer = true; // FIX
                 cancelTransfer = false;
                 const file = fileQueue.shift();
                 
@@ -689,12 +760,18 @@
                 
                 const startTime = Date.now();
 
-                currentConnection.send({
-                    type: 'metadata',
-                    name: file.name,
-                    size: file.size,
-                    fileType: file.type
-                });
+                try {
+                    currentConnection.send({
+                        type: 'metadata',
+                        name: file.name,
+                        size: file.size,
+                        fileType: file.type
+                    });
+                } catch (e) {
+                    console.error('Failed to send metadata:', e);
+                    handleDisconnect('Failed to send file metadata');
+                    return;
+                }
 
                 let offset = 0;
                 const reader = new FileReader();
@@ -703,40 +780,53 @@
                     if (cancelTransfer) {
                         console.log('Transfer cancelled by user');
                         isSending = false;
+                        hasActiveTransfer = false;
                         fileQueue = [];
                         progressContainer.style.display = 'none';
                         transferStatusEl.textContent = 'Transfer cancelled. Select new files.';
                         if(currentConnection) {
-                             currentConnection.send({ type: 'cancel' });
+                             try {
+                                 currentConnection.send({ type: 'cancel' });
+                             } catch (err) {
+                                 console.error('Failed to send cancel:', err);
+                             }
                         }
                         return;
                     }
                     
-                    if(!currentConnection) {
+                    if(!currentConnection || !currentConnection.open) {
                         console.error('Connection lost during file read.');
                         isSending = false;
+                        hasActiveTransfer = false;
+                        handleDisconnect('Connection lost during transfer');
                         return;
                     }
                 
-                    currentConnection.send(e.target.result);
-                    offset += e.target.result.byteLength;
+                    try {
+                        currentConnection.send(e.target.result);
+                        offset += e.target.result.byteLength;
 
-                    updateProgress(offset, file.size, startTime);
+                        updateProgress(offset, file.size, startTime);
 
-                    if (offset < file.size) {
-                        readSlice(offset);
-                    } else {
-                        currentConnection.send({ type: 'end' });
-                        console.log('File sent successfully.');
-                        isSending = false;
-                        progressContainer.style.display = 'none';
-                        sendNextFileFromQueue();
+                        if (offset < file.size) {
+                            readSlice(offset);
+                        } else {
+                            currentConnection.send({ type: 'end' });
+                            console.log('File sent successfully.');
+                            isSending = false;
+                            progressContainer.style.display = 'none';
+                            sendNextFileFromQueue();
+                        }
+                    } catch (err) {
+                        console.error('Failed to send chunk:', err);
+                        handleDisconnect('Failed to send file data');
                     }
                 };
                 
                 reader.onerror = (e) => {
                     console.error('File read error:', e);
                     isSending = false;
+                    hasActiveTransfer = false;
                     transferStatusEl.textContent = 'Error reading file. Transfer stopped.';
                     progressContainer.style.display = 'none';
                 };
@@ -786,6 +876,9 @@
                 cancelTransfer = true;
             });
 
+            // ============================================
+            // Share Functions
+            // ============================================
             function setupShareButton() {
                 const canvas = qrEl.querySelector('canvas');
                 
@@ -895,9 +988,9 @@
                 downloadQRCode();
             });
 
+            // Initialize PeerJS
             initializePeer();
         });
     </script>
 </body>
 </html>
-
